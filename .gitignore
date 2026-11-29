@@ -1,0 +1,7 @@
+config.json
+待安装/
+日志/
+*.exe
+icon_src.png
+icon_src2.png
+*.log

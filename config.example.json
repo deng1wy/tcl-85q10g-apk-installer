@@ -1,0 +1,6 @@
+{
+    "DeviceIp": "192.168.1.100",
+    "AdbPath": "C:\\platform-tools\\adb.exe",
+    "UsbApkDir": "/storage/0000-0000/APK",
+    "GuardPkg": "com.tcl.guard"
+}
