@@ -13,6 +13,8 @@ param(
     [switch]$DeleteLocal   # 加上则连本机源文件一起删除（默认保留）
 )
 
+$script:AppVersion = '1.1.1'   # 每次修复/更新递增，界面和日志都会显示
+
 Add-Type -AssemblyName System.Windows.Forms
 Add-Type -AssemblyName System.Drawing
 
@@ -478,7 +480,7 @@ if ($Apk) {
 [System.Windows.Forms.Application]::EnableVisualStyles()
 
 $form = New-Object System.Windows.Forms.Form
-$form.Text = 'TCL 85Q10G APK安装助手'
+$form.Text = "TCL 85Q10G APK安装助手 v$($script:AppVersion)"
 $form.Size = New-Object System.Drawing.Size(920, 640)
 $form.StartPosition = 'CenterScreen'
 $form.BackColor = [System.Drawing.Color]::FromArgb(246, 247, 249)
@@ -498,6 +500,13 @@ $lblTitle.ForeColor = [System.Drawing.Color]::FromArgb(31, 78, 156)
 $lblTitle.Location = New-Object System.Drawing.Point(16, 14)
 $lblTitle.AutoSize = $true
 $form.Controls.Add($lblTitle)
+
+$lblVer = New-Object System.Windows.Forms.Label
+$lblVer.Text = "v$($script:AppVersion)"
+$lblVer.Font = New-Object System.Drawing.Font('Microsoft YaHei UI', 9)
+$lblVer.ForeColor = [System.Drawing.Color]::FromArgb(140, 145, 155)
+$lblVer.AutoSize = $true
+$form.Controls.Add($lblVer)
 
 $lblSub = New-Object System.Windows.Forms.Label
 $lblSub.Text = '把 APK 拖进下面的方框，自动拷到电视 U 盘并安装，装完清理 U 盘安装包，本机源文件保留'
@@ -769,7 +778,8 @@ $timer.Start()
 
 # 窗口出现后提示
 $form.Add_Shown({
-    Add-Log 'TCL 85Q10G APK安装助手已就绪'
+    $lblVer.Location = New-Object System.Drawing.Point(($lblTitle.Right + 10), 26)
+    Add-Log "TCL 85Q10G APK安装助手 v$($script:AppVersion) 已就绪"
     Add-Log "电视地址 $($script:Cfg.DeviceIp)，adb：$($script:Adb)"
     Add-Log "把 APK 拖进来，或丢进「$($script:InboxDir)」"
     Set-Status '待机' '110,115,125'
