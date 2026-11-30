@@ -13,7 +13,7 @@ param(
     [switch]$DeleteLocal   # 加上则连本机源文件一起删除（默认保留）
 )
 
-$script:AppVersion = '1.1.1'   # 每次修复/更新递增，界面和日志都会显示
+$script:AppVersion = '1.1.3'   # 每次修复/更新递增，界面和日志都会显示
 
 Add-Type -AssemblyName System.Windows.Forms
 Add-Type -AssemblyName System.Drawing
@@ -303,6 +303,49 @@ function Get-ForegroundPkg {
     return ''
 }
 
+function Get-AccessibilityServiceComponent {
+    param([string]$Pkg)
+    # 从 dumpsys package 里找该包注册的无障碍服务组件名（图标被隐藏的应用，靠它把进程拉起来）
+    try {
+        $out = Invoke-Adb @('-s', $script:Dev, 'shell', "dumpsys package $Pkg")
+        if ($out -match ([regex]::Escape($Pkg) + '/[A-Za-z0-9_.]*AccessibilityService')) { return $Matches[0] }
+    } catch { }
+    return ''
+}
+
+function Restart-KilledApp {
+    param([string]$Pkg)
+    # 工具在安装过程中停掉过的应用，装完负责把它拉回来（后台服务不能就这么中断）
+    Add-Log "重新拉起被停掉的「$Pkg」..." 'STEP'
+    # 1) 有桌面入口的应用：直接 monkey 启动
+    $r1 = Invoke-Adb @('-s', $script:Dev, 'shell', "monkey -p $Pkg -c android.intent.category.LAUNCHER 1")
+    Start-Sleep -Milliseconds 1500
+    if ($r1 -match 'No activities found') {
+        Invoke-Adb @('-s', $script:Dev, 'shell', "monkey -p $Pkg -c android.intent.category.LEANBACK_LAUNCHER 1") | Out-Null
+        Start-Sleep -Milliseconds 1500
+    }
+    $ps = (Invoke-Adb @('-s', $script:Dev, 'shell', "ps -A | grep $Pkg")).Trim()
+    if ($ps) { Add-Log "「$Pkg」已恢复运行" 'OK'; return $true }
+
+    # 2) 没有可用桌面入口（图标被应用自己隐藏，如「题了个题」）：用无障碍服务绑定把进程拉起来
+    $svc = Get-AccessibilityServiceComponent $Pkg
+    if (-not $svc) { Add-Log "「$Pkg」没有启动入口，需在电视上手动打开一次" 'ERR'; return $false }
+    $key = 'enabled_accessibility_services'
+    $cur = (Invoke-Adb @('-s', $script:Dev, 'shell', "settings get secure $key")).Trim()
+    if ($cur -eq 'null') { $cur = '' }
+    if ($cur -notlike "*$svc*") {
+        $new = if ($cur) { "$($cur):$($svc)" } else { $svc }
+    } else {
+        $new = $cur   # 已包含：原值重写一次，触发系统重新绑定
+    }
+    Invoke-Adb @('-s', $script:Dev, 'shell', "settings put secure $key '$new'") | Out-Null
+    Start-Sleep -Seconds 6
+    $ps2 = (Invoke-Adb @('-s', $script:Dev, 'shell', "ps -A | grep $Pkg")).Trim()
+    if ($ps2) { Add-Log "「$Pkg」已通过无障碍绑定拉起" 'OK'; return $true }
+    Add-Log "「$Pkg」仍未能自动拉起，请在电视上手动打开一次" 'ERR'
+    return $false
+}
+
 # ---------- 主流程 ----------
 function Install-One {
     param([string]$LocalPath)
@@ -319,6 +362,7 @@ function Install-One {
 
     Add-Log ("=" * 60) 'STEP'
     Add-Log "开始处理：$(Split-Path -Leaf $LocalPath)  ($([math]::Round($size/1MB,2)) MB)" 'STEP'
+    $script:KilledPkgs = @()   # 本次流程里被工具停掉的应用，装完要负责拉回来
 
     if (-not (Connect-Device)) { return @{ OK = $false; Reason = 'adb 未连接' } }
 
@@ -369,24 +413,34 @@ function Install-One {
     Start-Sleep -Seconds 2
     [System.Windows.Forms.Application]::DoEvents()
 
-    # 校验电视卫士是否真到前台；被别的应用顶住就停掉它，再试一次（桌面/系统界面不能停）
+    # 校验电视卫士是否真到前台；被别的应用顶住时：先试返回键，仍不行才停掉它（记下来，装完负责拉起）
     $skipPkgs = @('com.tcl.cyberui', 'com.android.systemui', 'com.android.launcher3', $script:Cfg.GuardPkg)
     if ((Get-ForegroundPkg) -ne $script:Cfg.GuardPkg) {
         $fg = Get-ForegroundPkg
-        if ($fg -and ($skipPkgs -notcontains $fg)) { Add-Log "电视卫士被「$fg」顶住前台，先停掉它再重试" }
+        if ($fg -and ($skipPkgs -notcontains $fg)) {
+            Add-Log "电视卫士被「$fg」顶住前台，先试返回键 ..."
+            Invoke-Adb @('-s', $script:Dev, 'shell', 'input keyevent 4') | Out-Null
+            Start-Sleep -Milliseconds 1200
+            [System.Windows.Forms.Application]::DoEvents()
+        }
         for ($try = 1; $try -le 2; $try++) {
-            if ($fg -and ($skipPkgs -notcontains $fg)) { Invoke-Adb @('-s', $script:Dev, 'shell', "am force-stop $fg") | Out-Null }
-            Start-Sleep -Milliseconds 900
+            if ((Get-ForegroundPkg) -eq $script:Cfg.GuardPkg) { break }
+            $fg = Get-ForegroundPkg
+            if ($fg -and ($skipPkgs -notcontains $fg)) {
+                Add-Log "停掉顶住前台的「$fg」（本轮结束会自动拉回）"
+                Invoke-Adb @('-s', $script:Dev, 'shell', "am force-stop $fg") | Out-Null
+                if ($script:KilledPkgs -notcontains $fg) { $script:KilledPkgs += $fg }
+                Start-Sleep -Milliseconds 900
+            }
             Invoke-Adb @('-s', $script:Dev, 'shell', 'input keyevent 3') | Out-Null
             Start-Sleep -Milliseconds 600
             Invoke-Adb @('-s', $script:Dev, 'shell', "am start -n $($script:Cfg.GuardPkg)/.appmanager.activity.AppManagerActivity") | Out-Null
             Start-Sleep -Seconds 3
             [System.Windows.Forms.Application]::DoEvents()
-            if ((Get-ForegroundPkg) -eq $script:Cfg.GuardPkg) { break }
-            $fg = Get-ForegroundPkg
         }
         if ((Get-ForegroundPkg) -ne $script:Cfg.GuardPkg) {
             Add-Log "电视卫士仍无法到前台，本轮安装中止" 'ERR'
+            foreach ($kp in $script:KilledPkgs) { Restart-KilledApp $kp | Out-Null }
             Invoke-Adb @('-s', $script:Dev, 'shell', "rm -f '$remotePath'") | Out-Null
             return @{ OK = $false; Reason = '电视卫士无法启动（被其它应用占用前台）' }
         }
@@ -439,6 +493,10 @@ function Install-One {
     if ($changed.Count -eq 0) {
         Add-Log "未检测到任何应用被更新/安装。电视上的提示：$result" 'ERR'
         Add-Log "（常见原因：新包版本不高于已装版本，电视拒绝降级；或包不兼容）" 'ERR'
+        if ($script:KilledPkgs) {
+            foreach ($kp in $script:KilledPkgs) { Restart-KilledApp $kp | Out-Null }
+            $script:KilledPkgs = @()
+        }
         Invoke-Adb @('-s', $script:Dev, 'shell', "rm -f '$remotePath'") | Out-Null
         return @{ OK = $false; Reason = "安装未生效（$result）" }
     }
@@ -447,11 +505,32 @@ function Install-One {
     $info = Get-PackageVersion $main
     Add-Log "安装成功：$main  版本 $($info.Version)  更新于 $($info.Updated)" 'OK'
 
-    # 9) 收尾界面
-    Invoke-Adb @('-s', $script:Dev, 'shell', 'input keyevent 4') | Out-Null
-    Start-Sleep -Milliseconds 800
-    Invoke-Adb @('-s', $script:Dev, 'shell', 'input keyevent 3') | Out-Null
-    Start-Sleep -Seconds 1
+    # 8.5) 安装完成弹窗：点「打开」把新版本启动起来（更新场景下，应用的后台服务能立刻恢复）
+    $launched = $false
+    try {
+        $pop = Get-Nodes -Retry 2
+        $popText = ($pop | Where-Object { $_.Text } | ForEach-Object { $_.Text }) -join '|'
+        if ($popText) { Add-Log "安装完成弹窗：$popText" }
+        if ($pop | Where-Object { $_.Text -eq '打开' }) {
+            NavTo '打开' -After 3000
+            $launched = $true
+            Add-Log "已点「打开」，新版本应用已启动" 'OK'
+            Start-Sleep -Seconds 3
+        }
+    } catch { Add-Log "点「打开」失败：$($_.Exception.Message)" 'ERR' }
+
+    # 9) 收尾界面（没启动应用时才退回桌面；启动了就把应用留在前台）
+    if (-not $launched) {
+        Invoke-Adb @('-s', $script:Dev, 'shell', 'input keyevent 4') | Out-Null
+        Start-Sleep -Milliseconds 800
+        Invoke-Adb @('-s', $script:Dev, 'shell', 'input keyevent 3') | Out-Null
+        Start-Sleep -Seconds 1
+    }
+    # 9.5) 过程中被工具停掉的应用：装完拉回来，避免它的后台服务（如「题了个题」8099）中断
+    if ($script:KilledPkgs) {
+        foreach ($kp in $script:KilledPkgs) { Restart-KilledApp $kp | Out-Null }
+        $script:KilledPkgs = @()
+    }
     Invoke-Adb @('-s', $script:Dev, 'shell', 'rm -f /sdcard/_d.xml') | Out-Null
 
     # 10) 清理
