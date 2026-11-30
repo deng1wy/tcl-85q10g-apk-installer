@@ -1,4 +1,4 @@
-<#  ============================================================
+﻿<#  ============================================================
     TCL 85Q10G APK安装助手
     把 APK 拖进窗口（或丢进「待安装」文件夹），自动完成：
       adb 连接电视 -> 推送 U 盘 /APK -> MD5 校验
@@ -103,7 +103,7 @@ function Save-Config {
     try {
         $j = "{`r`n" +
              "    `"DeviceIp`": `"$($script:Cfg.DeviceIp)`",`r`n" +
-             "    `"AdbPath`": `"$($script:Cfg.AdbPath -replace '\\', '\\\\')`",`r`n" +
+             "    `"AdbPath`": `"$($script:Cfg.AdbPath -replace '\\', '\\')`",`r`n" +
              "    `"UsbApkDir`": `"$($script:Cfg.UsbApkDir)`",`r`n" +
              "    `"GuardPkg`": `"$($script:Cfg.GuardPkg)`"`r`n" +
              "}`r`n"
@@ -292,6 +292,15 @@ function Get-PackageVersion {
     return [pscustomobject]@{ Version = $v; Updated = $u }
 }
 
+function Get-ForegroundPkg {
+    # 当前前台窗口属于哪个包（电视卫士能否显示，靠它判断）
+    try {
+        $out = Invoke-Adb @('-s', $script:Dev, 'shell', 'dumpsys window windows | grep mCurrentFocus')
+        if ($out -match 'mCurrentFocus=Window\{[^\s]+\s+u0\s+([A-Za-z0-9_.]+)/') { return $Matches[1] }
+    } catch { }
+    return ''
+}
+
 # ---------- 主流程 ----------
 function Install-One {
     param([string]$LocalPath)
@@ -348,12 +357,39 @@ function Install-One {
 
     $before = Get-PackageStamps
 
-    # 3) 打开电视卫士
+    # 3) 打开电视卫士（先按 HOME 回桌面：有应用（如家长锁界面）霸着前台时，电视卫士会被顶回去）
     Add-Log "打开电视卫士 · 应用管理 ..." 'STEP'
+    Invoke-Adb @('-s', $script:Dev, 'shell', 'input keyevent 3') | Out-Null
+    Start-Sleep -Milliseconds 900
     Invoke-Adb @('-s', $script:Dev, 'shell', "am force-stop $($script:Cfg.GuardPkg)") | Out-Null
     Start-Sleep -Seconds 1
     Invoke-Adb @('-s', $script:Dev, 'shell', "am start -n $($script:Cfg.GuardPkg)/.appmanager.activity.AppManagerActivity") | Out-Null
-    Start-Sleep -Seconds 6
+    Start-Sleep -Seconds 2
+    [System.Windows.Forms.Application]::DoEvents()
+
+    # 校验电视卫士是否真到前台；被别的应用顶住就停掉它，再试一次（桌面/系统界面不能停）
+    $skipPkgs = @('com.tcl.cyberui', 'com.android.systemui', 'com.android.launcher3', $script:Cfg.GuardPkg)
+    if ((Get-ForegroundPkg) -ne $script:Cfg.GuardPkg) {
+        $fg = Get-ForegroundPkg
+        if ($fg -and ($skipPkgs -notcontains $fg)) { Add-Log "电视卫士被「$fg」顶住前台，先停掉它再重试" }
+        for ($try = 1; $try -le 2; $try++) {
+            if ($fg -and ($skipPkgs -notcontains $fg)) { Invoke-Adb @('-s', $script:Dev, 'shell', "am force-stop $fg") | Out-Null }
+            Start-Sleep -Milliseconds 900
+            Invoke-Adb @('-s', $script:Dev, 'shell', 'input keyevent 3') | Out-Null
+            Start-Sleep -Milliseconds 600
+            Invoke-Adb @('-s', $script:Dev, 'shell', "am start -n $($script:Cfg.GuardPkg)/.appmanager.activity.AppManagerActivity") | Out-Null
+            Start-Sleep -Seconds 3
+            [System.Windows.Forms.Application]::DoEvents()
+            if ((Get-ForegroundPkg) -eq $script:Cfg.GuardPkg) { break }
+            $fg = Get-ForegroundPkg
+        }
+        if ((Get-ForegroundPkg) -ne $script:Cfg.GuardPkg) {
+            Add-Log "电视卫士仍无法到前台，本轮安装中止" 'ERR'
+            Invoke-Adb @('-s', $script:Dev, 'shell', "rm -f '$remotePath'") | Out-Null
+            return @{ OK = $false; Reason = '电视卫士无法启动（被其它应用占用前台）' }
+        }
+    }
+    Start-Sleep -Seconds 4
     [System.Windows.Forms.Application]::DoEvents()
     Press 20 -Delay 700      # 让焦点落到左栏
 
@@ -740,3 +776,5 @@ $form.Add_Shown({
 })
 
 [void]$form.ShowDialog()
+
+
