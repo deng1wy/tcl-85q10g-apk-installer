@@ -1,7 +1,18 @@
+# 运行数据（每个使用者自己生成，不入库）
+data/
 config.json
 待安装/
 日志/
+
+# 构建产物
+发布/
 *.exe
-icon_src.png
-icon_src2.png
+
+# 打包依赖（自行准备，体积大且不随仓库分发）
+adb/
+scrcpy/
+
+# 开发杂项
+截图/
 *.log
+icon_src*.png
