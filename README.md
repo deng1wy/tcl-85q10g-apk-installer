@@ -1,36 +1,40 @@
 # TCL 85Q10G APK 安装助手
 
-把 APK 拖进窗口，自动完成「拷到电视 U 盘 → 电视卫士应用安装 → 确认安装 → 清理 U 盘包」的 Windows 小工具。
+把 APK 拖进窗口，自动完成「推到电视 U 盘 → 电视卫士安装 → 核对版本 → 清理 U 盘安装包」。
 
-## 背景
+TCL 电视的系统把 `pm install` / `adb install` 禁死了，第三方 APK 只能走「U 盘 + 电视卫士」的界面流程，人工点十几个遥控键。这个工具用 adb + uiautomator 把那套流程自动化，顺带把「检查更新、批量升级电视上的应用」也一起做了。
 
-TCL 电视（电视卫士 `com.tcl.guard`）的系统把 `pm install` / `adb install` 禁死了：
-`pm install-create` 直接返回 `install_switch_flag: 0` 和 `install apk has be disabled from pm by system default!`。
-所以装第三方 APK 只能走「U 盘 + 电视卫士 → 应用安装」的界面流程，人工点十几个遥控键。
+## 下载
 
-本工具用 adb + uiautomator 把这套流程自动化。
+| 文件 | 大小 | 说明 |
+| --- | --- | --- |
+| `-setup.exe` | 约 10 MB | 安装向导，过程中可勾选装 ADB 工具和电视画面组件 scrcpy |
+| `-portable.zip` | 约 11 MB | 解压即用，adb 和 scrcpy 都打包在 exe 里 |
+
+去 [Releases](../../releases/latest) 下载最新版。
+
+**完整用法见 [使用说明](使用说明.md)。**
+
+## 三步开始
+
+1. 电视和电脑连同一个 WiFi，电视打开「ADB 调试」，U 盘插在电视上
+2. 双击程序，填电视 IP，点「检测连接」
+3. 把 APK 拖进窗口，等它装完
 
 ## 功能
 
-- 拖拽 / 选择 APK，自动排队逐个安装
-- 自动推送 U 盘 + MD5 校验（中文文件名自动转 ASCII 短名，避开 adbd 中断）
-- 自动清理 U 盘 APK 目录旧残留，保证列表里只有一个包
-- 电视卫士界面自动导航：应用管理 → 应用安装 → U 盘 → APK 目录 → 选中包
-  - 用遥控键 `input keyevent` 做焦点位移（该机型 `input tap` 在首页无效）
-  - `uiautomator dump` + 网格坐标兜底
-- 「该应用未被认证」提示自动点「安装」
-- 安装前后用 `dumpsys package` 对比，确认到底哪个包被更新，读出 `versionName` 和 `lastUpdateTime`
-- 装完删除 U 盘安装包，本机源文件保留（如需连本机一起删，命令行加 `-DeleteLocal`）
-- 一键清理「待安装」：安装包、`_已安装` 归档、`_失败` 记录，带确认框
-
-单轮耗时约 75~115 秒。
+- **拖拽安装**：拖进窗口、选文件、丢进 `data\待安装` 三种方式，多个包自动排队
+- **全自动安装**：推送 U 盘 + MD5 校验 → 电视卫士界面导航 → 「未被认证」自动确认 → 核对版本 → 清理 U 盘安装包（本机源文件保留）
+- **检查更新**：手动点，有新版本会问，确认后下载到「待安装」并自动安装
+- **应用更新配置**：给电视上每个第三方应用配更新源，支持 GitHub 仓库 / 下载网页 / APK 直链三种写法，一键批量检查更新
+- **读取电视应用**：默认只读第三方，跳过 `com.tcl.*` 系统组件；首次约 20 秒，之后走缓存 1 秒内完成
+- **电视画面**：内置 scrcpy，实时看、直接点电视
+- **历史安装记录 / 一键清理待安装**
+- **数据集中**：配置、缓存、日志、待安装全在程序目录 `data\` 下，不写注册表
 
 ## 环境要求
 
-- Windows 10 / 11，PowerShell 5.1 或 PowerShell 7
-- 电视和电脑在同一局域网，电视已开启「ADB 调试」
-- U 盘插在电视上，挂载路径默认 `/storage/0000-0000`
-- adb（platform-tools）；或直接用打包好的 exe（内置 adb）
+Windows 10 / 11 x64；TCL 电视走「电视卫士」U 盘安装流程（`com.tcl.guard`），需开启 ADB 调试（端口 5555）。
 
 ## 从源码运行
 
@@ -42,41 +46,15 @@ powershell -ExecutionPolicy Bypass -File .\装机助手.ps1
 powershell -ExecutionPolicy Bypass -File .\装机助手.ps1 -Apk "D:\downloads\app.apk"
 ```
 
-首次运行会在脚本同级目录生成 `config.json`、`待安装`、`日志`。
-
-## 配置项（config.json）
-
-| 字段 | 说明 |
-| --- | --- |
-| DeviceIp | 电视局域网 IP，例如 192.168.1.100 |
-| AdbPath | adb 路径；找不到会自动尝试内置 adb 或 PATH 里的 adb |
-| UsbApkDir | 电视上 U 盘的 APK 目录 |
-| GuardPkg | 电视卫士包名，TCL 一般是 com.tcl.guard |
-
-## 打包成单文件 exe
-
-用 [ps2exe](https://github.com/MScholtes/PS2EXE)：
-
-```powershell
-Import-Module .\ps2exe.psd1
-$emb = @{
-    '%TEMP%\TCL85Q10G装机助手\adb.exe'          = 'C:\platform-tools\adb.exe'
-    '%TEMP%\TCL85Q10G装机助手\AdbWinApi.dll'    = 'C:\platform-tools\AdbWinApi.dll'
-    '%TEMP%\TCL85Q10G装机助手\AdbWinUsbApi.dll' = 'C:\platform-tools\AdbWinUsbApi.dll'
-}
-Invoke-ps2exe -inputFile .\装机助手.ps1 -outputFile .\TCL 85Q10G APK安装助手.exe `
-    -noConsole -x64 -embedFiles $emb -iconFile .\icon.ico
-```
-
-注意：`-embedFiles` 要传哈希表（目标路径 = 源路径），`-noConsole` 模式下没有控制台，adb 的中文输出需要靠 `pull` 回本地再按 UTF-8 读，脚本里已经这么处理。
+打包用 [ps2exe](https://github.com/MScholtes/PS2EXE)，参数见 `build-exe.ps1`。
 
 ## 已知限制
 
+- 只在 TCL 85Q10G（Android 9，`tcl_m7642`）上实测过，其它 TCL 机型没保证
+- 安装包不能低于电视上已装版本，系统拒绝降级
 - 电视卫士界面改版会导致导航失败，日志会写明卡在哪个文字上
-- 只在 TCL 85Q10G（Android 9，`tcl_m7642`）上实测过；其它 TCL 机型路径类似，坐标靠 uiautomator 动态算，一般也能用
-- 安装包版本不能低于电视上已装版本，系统拒绝降级
-- 别在安装过程中用遥控器操作电视
+- 安装过程中用遥控器操作电视会打乱焦点
 
-## 许可
+---
 
 个人自用工具，随意取用。
